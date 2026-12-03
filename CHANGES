@@ -1,6 +1,8 @@
 Changelog
 =========
 
+- fix: bump FatturaElettronica a 4.1.0 (specifiche tecniche v1.10, nuovo regime fiscale RF21).
+
 v 3.4.9
 =======
 
