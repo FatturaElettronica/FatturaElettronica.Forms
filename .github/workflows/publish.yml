@@ -1,0 +1,69 @@
+name: Build and Publish NuGet Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da pubblicare (es. v3.5.0)'
+        required: true
+
+jobs:
+  build-and-publish:
+    # Progetto .NET Framework 4.6.1 vecchio stile (packages.config + nuspec): serve Windows.
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write # richiesto dal Trusted Publishing di NuGet (OIDC)
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore
+        run: nuget restore FatturaElettronica.Forms.sln -NonInteractive
+
+      # Sui runner non c'e' il targeting pack del .NET Framework 4.6.1: si usano gli
+      # assembly di riferimento distribuiti come pacchetto NuGet.
+      - name: Reference assemblies net461
+        shell: pwsh
+        run: |
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net461 -Version 1.0.3 -OutputDirectory refasm -NonInteractive
+          $path = Resolve-Path "refasm\Microsoft.NETFramework.ReferenceAssemblies.net461.1.0.3\build\.NETFramework\v4.6.1"
+          "FRAMEWORK_PATH=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build
+        run: msbuild FatturaElettronica.Forms.csproj /t:Build /p:Configuration=Release "/p:FrameworkPathOverride=${{ env.FRAMEWORK_PATH }}" /v:minimal /nologo
+
+      - name: Pack
+        run: nuget pack FatturaElettronica.Forms.csproj -Properties Configuration=Release -OutputDirectory nupkgs -NonInteractive
+
+      # La versione del pacchetto viene da AssemblyInfo.cs: deve coincidere con il tag,
+      # altrimenti si pubblicherebbe una versione diversa da quella dichiarata.
+      - name: Check version matches tag
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}".TrimStart('v')
+          $expected = "nupkgs\FatturaElettronica.Forms.$tag.nupkg"
+          if (-not (Test-Path $expected)) {
+            Get-ChildItem nupkgs
+            throw "Il pacchetto atteso $expected non esiste: AssemblyInfo.cs non corrisponde al tag."
+          }
+
+      - name: NuGet login (OIDC)
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push to NuGet
+        run: nuget push nupkgs\*.nupkg -Source https://api.nuget.org/v3/index.json -ApiKey ${{ steps.login.outputs.NUGET_API_KEY }} -SkipDuplicate -NonInteractive
